@@ -132,7 +132,7 @@ class Item:
         return f"{self.package}.{self.arm}.{self.k}"
 
 
-PLANS = ("check", "pilot", "pilot-b", "main")
+PLANS = ("check", "pilot", "pilot-b", "pilot-a1", "main")
 
 
 def plan(name: str) -> list[Item]:
@@ -144,6 +144,8 @@ def plan(name: str) -> list[Item]:
         return [Item(p, a, 1) for p in parts["dev"] for a in ARMS]
     if name == "pilot-b":  # повтор пилота для B′ после поправок 2 и 3 (PILOT_V3, решение владельца 28.11)
         return [Item(p, "Ba", 1) for p in parts["dev"]]
+    if name == "pilot-a1":  # A1 с задачей после поправки 2 — парное сравнение с pilot-b (решение владельца 29.11)
+        return [Item(p, "A1", 1) for p in parts["dev"]]
     if name == "main":
         repeats = {"A0": 1, "A1": 2, "Ba": 2}  # B′ — «агент сначала»: ничья в пилоте, правило до пилота (PILOT_V3)
         return [Item(p, a, k) for k in (1, 2) for p in parts["heldout"] for a in repeats if k <= repeats[a]]

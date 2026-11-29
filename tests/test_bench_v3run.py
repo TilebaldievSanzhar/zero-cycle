@@ -362,6 +362,8 @@ def test_pilot_amendments_28_11():
     again = plan("pilot-b")
     assert [i.arm for i in again] == ["Ba"] * 6 and {i.package for i in again} == set(split()["dev"])
     assert all(i.arm != "Be" for i in plan("main"))
+    a1 = plan("pilot-a1")
+    assert [i.arm for i in a1] == ["A1"] * 6 and [i.package for i in a1] == [i.package for i in again]
 
 
 def test_practice_hint_says_what_to_do():
