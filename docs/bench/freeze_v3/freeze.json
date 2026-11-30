@@ -1,0 +1,66 @@
+{
+ "date": "2026-11-30",
+ "decisions": {
+  "delta": 0.1,
+  "precision_margin": -0.1,
+  "h3_max_per_100_sheets": 1.0,
+  "blind_per_arm": {
+   "A0": 40,
+   "A1": 80,
+   "Ba": 80
+  },
+  "bootstrap": {
+   "reps": 10000,
+   "seed": 2026,
+   "clusters": "группа пакетов или пакет"
+  },
+  "b_order": "Ba — агент сначала",
+  "repeats": {
+   "A0": 1,
+   "A1": 2,
+   "Ba": 2
+  },
+  "evaluator": "отдельная сессия Claude claude-opus-5-5, усилие high, папка v3eval без доступа к итогам рук",
+  "owner": "решения владельца 28–30.11.2026 (PILOT_V3)"
+ },
+ "arms": {
+  "model": "gpt-6.1-sol",
+  "effort": "high",
+  "timeout_min": 60,
+  "codex_cli": "0.170.0",
+  "codex_exe_sha256": "8d06dc231dba649c7d48d3eecab239c452a1ac498c41dd6492a6f301b90a22ce",
+  "off": [
+   "memories",
+   "plugins",
+   "remote_plugin",
+   "apps",
+   "browser_use",
+   "browser_use_external",
+   "in_app_browser",
+   "computer_use",
+   "image_generation",
+   "multi_agent"
+  ],
+  "task_sha256": {
+   "A0": "bdddc59a47febd934eb4ca626d5ce3b29744ea26c58acb6b268089e2eb80fe67",
+   "A1": "bdddc59a47febd934eb4ca626d5ce3b29744ea26c58acb6b268089e2eb80fe67",
+   "Ba": "edc390f5eb89b87456f7fa9704903a6c3ca36aaf650b2ac779d49c6b8f0c3b23"
+  },
+  "schema_sha256": "06a66b16b9aecbb96d0ef593838de7384b40ba0b26336ddfebf6008ce6475ce4",
+  "main_items": 165,
+  "skills_A1_sha256": "707009075acefa0cfb44194870711dd05d6a11a9549db1e641b158a2b6dff810",
+  "engine_sha256": "35253962a7596bc4da7d8099901dec0518d278eefc186c45919a5c8bb6e782bf",
+  "heldout_truth_sha256": "5a1c63108de13263ec468e3b03cce9ee999d7ac4792b37a18926ddba27257ab6"
+ },
+ "engine": {
+  "version": "0.2.1",
+  "commit": "c87a819decadecf1425b05de266257038c003f29"
+ },
+ "scoring_sha256": {
+  "v3.py": "cf73062610f9f81a42622b78cbbcaea4796106ad465a0d3fc1ad04ff51bb67b7",
+  "v3score.py": "4265f38fe0a75e394cdea130831e31744ac75581fc0abaf3ea0dd66fb67e145a",
+  "v3eval.py": "2326a870208180119899ea11aa264463758b0043f92e755db49ce9a2686f0c33",
+  "v3eval_tool.py": "bffed726e0b15fb0ad6b8a09d86e5c31d318b49793b835f0dfa5e76873ab176b",
+  "arms.py": "ff6407692f87529559c6558b955569211bea16154c0eea50c7727022da5250c9"
+ }
+}

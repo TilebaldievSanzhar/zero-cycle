@@ -6,6 +6,8 @@
 глазами без имени руки — review.md.
 
     python -X utf8 -m zerocycle.bench.v3score <план>   → var/v3/runs/<план>/score.json, report.md, review.md
+    python -X utf8 -m zerocycle.bench.v3score main --blind   → + blind.md: выборка по протоколу (BLIND_MAIN)
+    после вердиктов оценщика — h5.json: исход H5, H3 и вторичные сравнения (PROTOCOL_V3, «Метрики»)
 """
 
 from __future__ import annotations
@@ -14,11 +16,20 @@ import argparse
 import json
 import random
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Callable
 
 from zerocycle.bench.arms import VIOLATED
 from zerocycle.bench.v3 import KIND_GROUP, PACKAGES, Seed, kind, object_class
-from zerocycle.bench.v3run import RESULTS, load_runs
+from zerocycle.bench.v3run import RESULTS, _pages, load_runs
+
+# Заморозка 30.11 (решения владельца, PILOT_V3): δ, порог точности H5, порог H3, выборка слепой оценки.
+DELTA = 0.10  # прирост полноты B′ над A1, который считаем крупным
+PRECISION_MARGIN = -0.10  # нижняя граница интервала разницы точности B′ − A1 должна быть выше
+H3_MAX = 1.0  # ложных тревог B′ на 100 листов PDF
+BLIND_MAIN = {"A0": 40, "A1": 80, "Ba": 80}  # находок вне засева на руку; A0 — во вторичных сравнениях
+BOOT, BOOT_SEED = 10_000, 2026  # перцентильный 95% интервал, парный бутстреп по кластерам
+B_ARM, A_ARM = "Ba", "A1"  # B′ «агент сначала» — по правилу до пилота (PILOT_V3)
 
 # Как документ вида называют в находке. У «прочих расчётов» своего нет: какой расчёт — в Seed.text.
 FINDING = {
@@ -233,11 +244,8 @@ def review(scored: dict, seed: int = 2026) -> tuple[str, dict]:
     return "\n".join(out), key
 
 
-def blind_sample(scored: dict, per_arm: int = 10, seed: int = 2026) -> tuple[str, dict]:
-    """Слепая оценка находок вне засева (PROTOCOL_V3, «Как засчитываем»): per_arm случайных находок каждой руки,
-    вперемешку и без имени руки. Оценщик видит пакет: вердикт — подтверждено / не подтверждено / проверить нельзя,
-    важность — «снял бы эксперт» или «мелочь». Ключ «номер → прогон, находка» — blind_key.json."""
-    rng = random.Random(seed)
+def outside_seed(scored: dict) -> dict[str, list[tuple[str, int]]]:
+    """Находки вне засева по рукам: (прогон, номер) без совпадений, запасных и почти-совпадений."""
     pools: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for rid, x in sorted(scored["runs"].items()):
         seeded = {v["finding"] for v in x["score"]["defects"].values() if v["finding"] is not None}
@@ -245,7 +253,18 @@ def blind_sample(scored: dict, per_arm: int = 10, seed: int = 2026) -> tuple[str
         for i, _ in enumerate((x["answer"] or {}).get("findings", [])):
             if i not in seeded:
                 pools[x["run"]["arm"]].append((rid, i))
-    picked = [p for arm in sorted(pools) for p in rng.sample(pools[arm], min(per_arm, len(pools[arm])))]
+    return pools
+
+
+def blind_sample(scored: dict, per_arm: int | dict[str, int] = 10, seed: int = 2026) -> tuple[str, dict]:
+    """Слепая оценка находок вне засева (PROTOCOL_V3, «Как засчитываем»): per_arm случайных находок каждой руки
+    (число или «рука → число»), вперемешку и без имени руки. Оценщик видит пакет: вердикт — подтверждено / не
+    подтверждено / проверить нельзя, важность — «снял бы эксперт» или «мелочь». Ключ «номер → прогон, находка» —
+    blind_key.json."""
+    rng = random.Random(seed)
+    pools = outside_seed(scored)
+    size = per_arm if isinstance(per_arm, dict) else dict.fromkeys(pools, per_arm)
+    picked = [p for arm in sorted(pools) for p in rng.sample(pools[arm], min(size.get(arm, 0), len(pools[arm])))]
     rng.shuffle(picked)
     out = ["# Слепая оценка находок (руки скрыты)", "", "Вердикт: подтверждено / не подтверждено / проверить нельзя;"]
     out += ["важность: снял бы эксперт / мелочь. Решения — blind_verdicts.json по номерам.", ""]
@@ -275,10 +294,153 @@ def precision(plan_name: str) -> dict:
     return res
 
 
+# --- H5, H3 и вторичные сравнения (PROTOCOL_V3, «Гипотезы», «Метрики») ---------------------------------------------
+
+
+def cluster_of(package: str) -> str:
+    """Кластер бутстрепа: группа пакетов одного комплекса (их дефекты не независимы) или сам пакет."""
+    return PACKAGES[package].group or package
+
+
+def paired_bootstrap(
+    stat: Callable[[Counter], float | None], clusters: list[str], reps: int = BOOT, seed: int = BOOT_SEED
+) -> tuple[float, float] | None:
+    """Перцентильный 95% интервал: кластеры выбираются с возвращением целиком; stat получает «кластер → кратность»
+    и считает обе руки на одной выборке (парно). Повторы, где stat не определена, пропускаются."""
+    rng = random.Random(seed)
+    values = []
+    for _ in range(reps):
+        v = stat(Counter(rng.choice(clusters) for _ in clusters))
+        if v is not None:
+            values.append(v)
+    if not values:
+        return None
+    values.sort()
+    return round(values[int(0.025 * (len(values) - 1))], 3), round(values[int(0.975 * (len(values) - 1))], 3)
+
+
+def _recall_stat(per_defect: dict[str, dict[str, float]], a: str, b: str) -> Callable[[Counter], float | None]:
+    """Разница полноты b − a: доля прогонов, нашедших дефект, в среднем по дефектам выбранных кластеров."""
+    by_cluster: dict[str, list[str]] = defaultdict(list)
+    for d in sorted(set(per_defect[a]) & set(per_defect[b])):  # только дефекты, где прогоны есть у обеих рук
+        by_cluster[cluster_of(d.rsplit(".", 1)[0])].append(d)
+
+    def stat(c: Counter) -> float | None:
+        n = sum(m * len(by_cluster[k]) for k, m in c.items())
+        if not n:
+            return None
+        got = {arm: sum(m * sum(per_defect[arm][d] for d in by_cluster[k]) for k, m in c.items()) for arm in (a, b)}
+        return (got[b] - got[a]) / n
+
+    return stat
+
+
+def _precision_stat(items: list[tuple[str, str, bool]], a: str, b: str) -> Callable[[Counter], float | None]:
+    """Разница точности b − a по слепой оценке: items — (кластер, рука, подтверждено ли)."""
+
+    def stat(c: Counter) -> float | None:
+        p = {}
+        for arm in (a, b):
+            yes = sum(c[k] for k, x, ok in items if x == arm and ok)
+            total = sum(c[k] for k, x, _ in items if x == arm)
+            if not total:
+                return None
+            p[arm] = yes / total
+        return p[b] - p[a]
+
+    return stat
+
+
+def blind_items(plan_name: str) -> list[tuple[str, str, bool]]:
+    """Вердикты слепой оценки: (кластер, рука, подтверждено ли); «проверить нельзя» в точность не входит."""
+    base = RESULTS / plan_name
+    key, decided = _load(base / "blind_key.json"), _load(base / "blind_verdicts.json")
+    runs = {r["id"]: r for r in load_runs(plan_name)}
+    out = []
+    for item, d in decided.items():
+        if d["verdict"] in ("подтверждено", "не подтверждено"):
+            r = runs[key[item]["run"]]
+            out.append((cluster_of(r["package"]), r["arm"], d["verdict"] == "подтверждено"))
+    return out
+
+
+def false_alarms_per_100(scored: dict, arm: str, prec: float | None) -> float | None:
+    """H3: доля не подтверждённых × находки руки вне засева / листы PDF её прогонов × 100."""
+    if prec is None:
+        return None
+    sheets = sum(_pages(x["run"]["package"]) or 0 for x in scored["runs"].values() if x["run"]["arm"] == arm)
+    found = len(outside_seed(scored).get(arm, []))
+    return round((1 - prec) * found / sheets * 100, 3) if sheets else None
+
+
+def outcome(diff: float | None, recall_ci: tuple[float, float] | None, precision_ci: tuple[float, float] | None) -> str:
+    """Три исхода H5 (PROTOCOL_V3): подтверждена / опровергнута / не решено."""
+    if diff is None or recall_ci is None:
+        return "не решено"
+    if diff >= DELTA and recall_ci[0] > 0 and precision_ci is not None and precision_ci[0] > PRECISION_MARGIN:
+        return "подтверждена"
+    if recall_ci[1] < DELTA:
+        return "опровергнута"
+    return "не решено"
+
+
+def hypotheses(plan_name: str, scored: dict | None = None) -> dict:
+    """H5 (B′ против A1), H3 (ложные тревоги B′) и вторичные сравнения полноты с A0 — по замороженным порогам."""
+    scored = scored or score_plan(plan_name)
+    s = scored["summary"]
+    per_defect = {arm: v["per_defect"] for arm, v in s.items()}
+    clusters = sorted({cluster_of(d.rsplit(".", 1)[0]) for v in per_defect.values() for d in v})
+    items = blind_items(plan_name)
+    prec = {arm: v.get("precision") for arm, v in precision(plan_name).items()}
+
+    def compare(a: str, b: str) -> dict | None:
+        if a not in s or b not in s:
+            return None
+        recall = _recall_stat(per_defect, a, b)
+        diff = recall(Counter(clusters))  # каждый кластер по разу — точечная оценка на тех же дефектах
+        return {
+            "recall": {
+                a: s[a]["recall"],
+                b: s[b]["recall"],
+                "diff": None if diff is None else round(diff, 3),
+                "ci": paired_bootstrap(recall, clusters),
+            },
+            "precision": {
+                a: prec.get(a),
+                b: prec.get(b),
+                "ci": paired_bootstrap(_precision_stat(items, a, b), clusters) if items else None,
+            },
+        }
+
+    res: dict = {
+        "plan": plan_name,
+        "delta": DELTA,
+        "precision_margin": PRECISION_MARGIN,
+        "h3_max": H3_MAX,
+        "clusters": len(clusters),
+        "defects": len(per_defect.get(B_ARM, {})),
+    }
+    h5 = compare(A_ARM, B_ARM)
+    if h5:
+        h5["outcome"] = outcome(h5["recall"]["diff"], h5["recall"]["ci"], h5["precision"]["ci"])
+        res["H5"] = h5
+    rate = false_alarms_per_100(scored, B_ARM, prec.get(B_ARM))
+    res["H3"] = {"per_100_sheets": rate, "holds": None if rate is None else rate <= H3_MAX}
+    res["secondary"] = {f"{b} − {a}": c for a, b in (("A0", B_ARM), ("A0", A_ARM)) if (c := compare(a, b))}
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Засчитывание находок V3")
     ap.add_argument("plan")
-    ap.add_argument("--blind", type=int, default=0, help="слепая оценка: находок на руку (пилот 10, основной 40)")
+    ap.add_argument(
+        "--blind",
+        nargs="?",
+        type=int,
+        const=-1,
+        default=0,
+        help="слепая выборка: без числа — по протоколу (BLIND_MAIN: A0 40, A1 80, B′ 80), с числом — столько на руку",
+    )
     a = ap.parse_args()
     base = RESULTS / a.plan
 
@@ -290,7 +452,7 @@ def main() -> None:
     (base / "review.md").write_text(text, encoding="utf-8")
     dump("review_key.json", key)
     if a.blind:
-        text, key = blind_sample(raw, a.blind)
+        text, key = blind_sample(raw, BLIND_MAIN if a.blind < 0 else a.blind)
         (base / "blind.md").write_text(text, encoding="utf-8")
         dump("blind_key.json", key)
     scored = score_plan(a.plan)
@@ -301,6 +463,9 @@ def main() -> None:
     print(report(scored))
     if (base / "blind_verdicts.json").exists():
         print(json.dumps(precision(a.plan), ensure_ascii=False, indent=1))
+        h = hypotheses(a.plan, scored)
+        dump("h5.json", h)
+        print(json.dumps({k: h[k] for k in ("H5", "H3") if k in h}, ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":

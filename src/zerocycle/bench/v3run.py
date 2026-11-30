@@ -11,6 +11,7 @@ Windows-песочница elevated) даёт писать только в эт�
     python -X utf8 -m zerocycle.bench.v3run status --plan check
     python -X utf8 -m zerocycle.bench.v3run probe sandbox|skills      # дешёвые проверки среды
     python -X utf8 -m zerocycle.bench.v3run autostart --install --plan pilot | --remove
+    python -X utf8 -m zerocycle.bench.v3run freeze | freeze-check     # заморозка; run --plan main сверяет её сам
 """
 
 from __future__ import annotations
@@ -147,8 +148,7 @@ def plan(name: str) -> list[Item]:
     if name == "pilot-a1":  # A1 с задачей после поправки 2 — парное сравнение с pilot-b (решение владельца 29.11)
         return [Item(p, "A1", 1) for p in parts["dev"]]
     if name == "main":
-        repeats = {"A0": 1, "A1": 2, "Ba": 2}  # B′ — «агент сначала»: ничья в пилоте, правило до пилота (PILOT_V3)
-        return [Item(p, a, k) for k in (1, 2) for p in parts["heldout"] for a in repeats if k <= repeats[a]]
+        return [Item(p, a, k) for k in (1, 2) for p in parts["heldout"] for a in MAIN_REPEATS if k <= MAIN_REPEATS[a]]
     raise ValueError(f"нет плана {name}")
 
 
@@ -582,6 +582,88 @@ def freeze_engine() -> dict:
     return {"files": len(manifest), "commit": commit, "engine": str(ENGINE)}
 
 
+# --- заморозка (PROTOCOL_V3, «Основной прогон») -------------------------------------------------------------------
+
+FREEZE_DIR = REPO / "docs" / "bench" / "freeze_v3"
+FREEZE = FREEZE_DIR / "freeze.json"
+MAIN_REPEATS = {"A0": 1, "A1": 2, "Ba": 2}  # B′ — «агент сначала»: ничья в пилоте, правило до пилота (PILOT_V3)
+
+
+def _sha(data: str | bytes) -> str:
+    return hashlib.sha256(data.encode("utf-8") if isinstance(data, str) else data).hexdigest()
+
+
+def _manifest_text(root: Path) -> str:
+    return "".join(f"{h}  {p}\n" for h, p in skill_manifest(root))
+
+
+def truth_manifest() -> str:
+    """sha256 эталона отложенной части — по пакету; сам эталон в git не идёт."""
+    return "".join(
+        f"{_sha((CORPUS / p / 'ground_truth.json').read_bytes())}  {p}/ground_truth.json\n" for p in split()["heldout"]
+    )
+
+
+def frozen_state() -> dict:
+    """То, что заморозка фиксирует у рук: модель, усилие, Codex, задача и схема, скилы A1, движок, эталон. Драйвер
+    сверяет это перед основным прогоном (freeze_check)."""
+    exe = Path(codex_exe()[0])
+    return {
+        "model": MODEL,
+        "effort": EFFORT,
+        "timeout_min": TIMEOUT_MIN,
+        "codex_cli": CODEX_PIN_VERSION,
+        "codex_exe_sha256": _sha(exe.read_bytes()) if exe.exists() else None,
+        "off": list(OFF),
+        "task_sha256": {arm: _sha(prompt_for(arm)) for arm in MAIN_REPEATS},
+        "schema_sha256": _sha(schema_text()),
+        "main_items": len(plan("main")),
+        "skills_A1_sha256": _sha(_manifest_text(SKILLS_A1)),
+        "engine_sha256": _sha(_manifest_text(ENGINE / "src")) if (ENGINE / "src").is_dir() else None,
+        "heldout_truth_sha256": _sha(truth_manifest()),
+    }
+
+
+def freeze(decisions: dict) -> dict:
+    """Записать заморозку: freeze.json, sha256 файлов копии движка и эталона отложенной части (FREEZE_DIR).
+    Копия движка должна совпадать с src/zerocycle без bench/ — иначе B′ получит не тот движок, что в git."""
+    repo_engine = [
+        (h, p)
+        for h, p in skill_manifest(REPO / "src")
+        if p.startswith("zerocycle/") and not p.startswith("zerocycle/bench/") and not p.endswith(".pyc")
+    ]
+    if skill_manifest(ENGINE / "src") != repo_engine:
+        raise RuntimeError("копия движка отличается от src/zerocycle: v3run engine --freeze")
+    if _manifest_text(SKILLS_A1) != SKILLS_SHA.read_text(encoding="utf-8"):
+        raise RuntimeError(f"скилы A1 отличаются от {SKILLS_SHA.name}")
+    FREEZE_DIR.mkdir(parents=True, exist_ok=True)
+    (FREEZE_DIR / "engine.sha256").write_text(_manifest_text(ENGINE / "src"), encoding="utf-8", newline="\n")
+    (FREEZE_DIR / "heldout_truth.sha256").write_text(truth_manifest(), encoding="utf-8", newline="\n")
+    from zerocycle.rules.engine import ENGINE_VERSION
+
+    bench = REPO / "src" / "zerocycle" / "bench"
+    record = {
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "decisions": decisions,
+        "arms": frozen_state(),
+        "engine": {"version": ENGINE_VERSION, "commit": (ENGINE / "commit.txt").read_text(encoding="utf-8").strip()},
+        "scoring_sha256": {
+            n: _sha((bench / n).read_bytes()) for n in ("v3.py", "v3score.py", "v3eval.py", "v3eval_tool.py", "arms.py")
+        },
+    }
+    FREEZE.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    return record
+
+
+def freeze_check() -> list[str]:
+    """Расхождения с заморозкой: пусто — основной прогон можно гнать."""
+    if not FREEZE.exists():
+        return [f"нет {FREEZE.name}: заморозка не сделана"]
+    frozen = json.loads(FREEZE.read_text(encoding="utf-8"))["arms"]
+    now = frozen_state()
+    return [f"{k}: заморожено {frozen.get(k)!r}, сейчас {now.get(k)!r}" for k in now if now[k] != frozen.get(k)]
+
+
 # --- лимит и ожидание ---------------------------------------------------------------------------------------------
 
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct"], 1)}
@@ -675,6 +757,14 @@ def bar(done: int, total: int, width: int = 24) -> str:
 
 def drive(plan_name: str, skills: Path | None = None, keep: bool = False) -> int:
     items = plan(plan_name)
+    problems = freeze_check() if plan_name == "main" else []  # основной прогон — только на замороженном
+    if plan_name == "main" and skills is not None and Path(skills).resolve() != SKILLS_A1.resolve():
+        problems.append(f"скилы A1 не из {SKILLS_A1.relative_to(REPO)}: {skills}")
+    if problems:
+        for p in problems:
+            log(f"заморозка нарушена — {p}")
+        log("основной прогон не начат: верните замороженное или заморозьте заново по решению владельца")
+        return 2
     if not take_lock():
         log(f"драйвер уже идёт (замок {lock_path()})")
         return 1
@@ -1007,6 +1097,8 @@ def main() -> int:
     p.add_argument("kind", choices=["sandbox", "skills", "mcp"])
     e = sub.add_parser("engine", help="замороженная копия движка для B′ (без bench/)")
     e.add_argument("--freeze", action="store_true", required=True)
+    sub.add_parser("freeze", help="заморозка перед основным прогоном: docs/bench/freeze_v3/freeze.json")
+    sub.add_parser("freeze-check", help="сверка с заморозкой")
     p.add_argument("--keep", action="store_true")
     p.add_argument("--skills", type=Path, help="проверить настоящие скилы вместо проверочного")
     au = sub.add_parser("author", help="сессия-автор скилов A1 на Codex (PROTOCOL_V3, «Руки»)")
@@ -1026,6 +1118,25 @@ def main() -> int:
         print(json.dumps(probe(args.kind, args.keep, args.skills), ensure_ascii=False, indent=1))
     elif args.cmd == "engine":
         print(json.dumps(freeze_engine(), ensure_ascii=False, indent=1))
+    elif args.cmd == "freeze":
+        from zerocycle.bench import v3score as sc  # пороги — там, где по ним считают
+
+        decisions = {
+            "delta": sc.DELTA,
+            "precision_margin": sc.PRECISION_MARGIN,
+            "h3_max_per_100_sheets": sc.H3_MAX,
+            "blind_per_arm": sc.BLIND_MAIN,
+            "bootstrap": {"reps": sc.BOOT, "seed": sc.BOOT_SEED, "clusters": "группа пакетов или пакет"},
+            "b_order": "Ba — агент сначала",
+            "repeats": MAIN_REPEATS,
+            "evaluator": "отдельная сессия Claude claude-opus-5-5, усилие high, папка v3eval без доступа к итогам рук",
+            "owner": "решения владельца 28–30.11.2026 (PILOT_V3)",
+        }
+        print(json.dumps(freeze(decisions), ensure_ascii=False, indent=1))
+    elif args.cmd == "freeze-check":
+        problems = freeze_check()
+        print("\n".join(problems) if problems else "совпадает с заморозкой")
+        return 1 if problems else 0
     elif args.cmd == "author":
         if not take_lock():
             log(f"драйвер уже идёт (замок {lock_path()})")
