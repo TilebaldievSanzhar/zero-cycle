@@ -745,9 +745,23 @@ def take_lock() -> bool:
 
 def log(msg: str) -> None:
     line = f"[{datetime.now():%d.%m %H:%M}] {msg}"
-    print(line, flush=True)
-    with (RESULTS / "driver.log").open("a", encoding="utf-8") as f:
+    with (RESULTS / "driver.log").open("a", encoding="utf-8") as f:  # сначала файл: печать в консоль может встать
         f.write(line + "\n")
+    print(line, flush=True)
+
+
+def no_quickedit() -> None:
+    """Снять QuickEdit с окна драйвера. Клик по окну включал «Выбрать…», печать вставала, и драйвер замирал
+    (05.12: прогон закончился в 15:10, итог записан только в 15:31, сторож срока тоже стоял)."""
+    if os.name != "nt":
+        return
+    import ctypes
+
+    k = ctypes.WinDLL("kernel32")
+    k.GetStdHandle.restype = ctypes.c_void_p
+    h, mode = ctypes.c_void_p(k.GetStdHandle(-10)), ctypes.c_uint32()  # STD_INPUT_HANDLE; не консоль — пропуск
+    if k.GetConsoleMode(h, ctypes.byref(mode)):
+        k.SetConsoleMode(h, (mode.value & ~0x0040) | 0x0080)  # без ENABLE_QUICK_EDIT_MODE, с EXTENDED_FLAGS
 
 
 def bar(done: int, total: int, width: int = 24) -> str:
@@ -768,6 +782,7 @@ def drive(plan_name: str, skills: Path | None = None, keep: bool = False) -> int
     if not take_lock():
         log(f"драйвер уже идёт (замок {lock_path()})")
         return 1
+    no_quickedit()
     try:
         done = {r["id"] for r in load_runs(plan_name)}
         todo = [i for i in items if i.id not in done]
