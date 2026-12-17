@@ -46,7 +46,7 @@ V1_PYLIB = Path(r"C:\zc-bench\pylib")
 STARTUP = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
 LINK = STARTUP / "zc-v3.lnk"
 
-MODEL, EFFORT = "gpt-6.1-sol", "high"  # PROTOCOL_V3, «Руки»
+MODEL, EFFORT = "gpt-6.2-sol", "high"  # PROTOCOL_V3, «Руки»; до 17.12 (прогоны 1–101 основного) — gpt-6.1-sol
 TIMEOUT_MIN = 60
 ARMS = {
     "A0": "задача и пакет",
@@ -1145,7 +1145,9 @@ def main() -> int:
             "b_order": "Ba — агент сначала",
             "repeats": MAIN_REPEATS,
             "evaluator": "отдельная сессия Claude claude-opus-5-5, усилие high, папка v3eval без доступа к итогам рук",
-            "owner": "решения владельца 28–30.11.2026 (PILOT_V3)",
+            "owner": "решения владельца 28–30.11.2026 (PILOT_V3); 17.12.2026 — смена модели",
+            "model_change": "первая заморозка — 30.11.2026 (тег v3-freeze), gpt-6.1-sol: прогоны 1–101 — первый повтор "
+            "целиком и kz-01 второго; с 17.12.2026 — gpt-6.2-sol: 32 пары A1 и Ba второго повтора",
         }
         print(json.dumps(freeze(decisions), ensure_ascii=False, indent=1))
     elif args.cmd == "freeze-check":
